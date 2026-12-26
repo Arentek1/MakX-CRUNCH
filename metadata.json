@@ -1,0 +1,6 @@
+{
+  "name": "MakX CRUNCH",
+  "description": "Official brand showcase for MakX CRUNCH flavoured roasted makhana — explore Hot Shot, Creamy Storm, and Cheese Blast, nutrition specs, the MakX Story Gallery, and wholesale inquiries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

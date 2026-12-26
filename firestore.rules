@@ -1,0 +1,213 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Hardened Helpers
+    // -----------------------------------------------------------------------
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'aaruntiwari842@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidOptionalUrl(url) {
+      return url is string && url.size() <= 500 && (
+        url == '' ||
+        url.matches('^https://[^\\s]+$') ||
+        url.matches('^/assets/[^\\s]+$')
+      );
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints
+    // -----------------------------------------------------------------------
+
+    function isValidStoryPanel(data) {
+      return data.keys().hasAll([
+          'title', 'chapterNumber', 'arc', 'caption',
+          'imageSourceType', 'aspectHint', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'chapterNumber', 'arc', 'caption',
+          'imageSourceType', 'imageUrl', 'mediaId', 'aspectHint',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 999
+        && data.arc in ['origin', 'zombites', 'behind-the-crunch', 'community']
+        && data.caption is string && data.caption.size() <= 600
+        && data.imageSourceType in ['upload', 'url', 'catalog']
+        && (!('imageUrl' in data) || isValidOptionalUrl(data.imageUrl))
+        && (!('mediaId' in data) || (data.mediaId is string && (data.mediaId == '' || isValidId(data.mediaId))))
+        && data.aspectHint in ['landscape', 'portrait', 'square']
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128;
+    }
+
+    function isValidStoryMedia(data) {
+      return data.keys().hasAll([
+          'dataUrl', 'mimeType', 'byteSize', 'width', 'height', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'dataUrl', 'mimeType', 'byteSize', 'width', 'height', 'ownerUid', 'createdAt'
+        ])
+        && data.mimeType in ['image/webp', 'image/jpeg', 'image/png']
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 24
+        && data.dataUrl.size() <= 750000
+        && (
+          data.dataUrl.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$') ||
+          data.dataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$') ||
+          data.dataUrl.matches('^data:image/png;base64,[A-Za-z0-9+/=]+$')
+        )
+        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 750000
+        && data.width is int && data.width >= 1 && data.width <= 4096
+        && data.height is int && data.height >= 1 && data.height <= 4096
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+          'type', 'name', 'email', 'phone', 'companyOrCity',
+          'flavourInterest', 'message', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'type', 'name', 'email', 'phone', 'companyOrCity',
+          'flavourInterest', 'message', 'status', 'createdAt'
+        ])
+        && data.type in ['wholesale', 'feedback', 'general']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.phone is string && data.phone.size() <= 30
+        && data.companyOrCity is string && data.companyOrCity.size() <= 120
+        && data.flavourInterest in ['all', 'hot-shot', 'creamy-storm', 'cheese-blast', 'none']
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 1500
+        && data.status in ['new', 'reviewed'];
+    }
+
+    // -----------------------------------------------------------------------
+    // /storyPanels/{panelId}
+    // Public read for brand visitors; owner-only management.
+    // -----------------------------------------------------------------------
+    match /storyPanels/{panelId} {
+      allow get: if isValidId(panelId);
+      allow list: if resource.data.chapterNumber >= 1;
+
+      allow create: if isAdmin()
+        && isValidId(panelId)
+        && isValidStoryPanel(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().imageSourceType != 'upload' ||
+          (
+            'mediaId' in incoming() &&
+            incoming().mediaId != '' &&
+            existsAfter(/databases/$(database)/documents/storyMedia/$(incoming().mediaId))
+          )
+        );
+
+      allow update: if isAdmin()
+        && isValidId(panelId)
+        && isValidStoryPanel(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'chapterNumber', 'arc', 'caption',
+          'imageSourceType', 'imageUrl', 'mediaId', 'aspectHint', 'updatedAt'
+        ])
+        && (
+          incoming().imageSourceType != 'upload' ||
+          (
+            'mediaId' in incoming() &&
+            incoming().mediaId != '' &&
+            existsAfter(/databases/$(database)/documents/storyMedia/$(incoming().mediaId))
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(panelId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /storyMedia/{mediaId}
+    // Separated compressed image payloads; public read, owner-only write.
+    // -----------------------------------------------------------------------
+    match /storyMedia/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(mediaId)
+        && isValidStoryMedia(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(mediaId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /inquiries/{inquiryId}
+    // Public create-only with strict validation; PII isolated to admins.
+    // -----------------------------------------------------------------------
+    match /inquiries/{inquiryId} {
+      allow get: if isAdmin() && isValidId(inquiryId);
+      allow list: if isAdmin() && resource.data.createdAt != null;
+
+      allow create: if isValidId(inquiryId)
+        && isValidInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(inquiryId)
+        && isValidInquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isAdmin() && isValidId(inquiryId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /admins/{adminId}
+    // Console-managed admin allowlist.
+    // -----------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}
